@@ -1,14 +1,12 @@
 from bs4 import BeautifulSoup
-from ..auth.login import get_session
 
-ERP_BASE = "https://erp.iitkgp.ac.in"
+from ..auth.login import erp_get
+from ..utils.urls import ERP_BASE, resolve_erp_url
 
 
 def browse_page(path: str) -> dict:
-    session = get_session()
-    url = path if path.startswith("http") else f"{ERP_BASE}/{path.lstrip('/')}"
-    resp = session.get(url)
-    resp.raise_for_status()
+    url = resolve_erp_url(path, base=ERP_BASE)
+    resp = erp_get(url)
 
     soup = BeautifulSoup(resp.text, "html.parser")
 
@@ -32,7 +30,7 @@ def browse_page(path: str) -> dict:
     for a in soup.find_all("a", href=True):
         text = a.get_text().strip()
         href = a["href"]
-        if text and not href.startswith("#") and not href.startswith("javascript"):
+        if text and not href.startswith("#") and not href.lower().startswith("javascript"):
             links.append({"text": text, "href": href})
 
     body_text = soup.get_text(separator="\n", strip=True)
@@ -49,17 +47,21 @@ def browse_page(path: str) -> dict:
 
 def search_erp(query: str) -> list[dict]:
     common_pages = {
-        "grades": "Academic/student_performance_cumulative.htm",
-        "attendance": "Academic/attendence_report.htm",
-        "timetable": "Academic/timetable_student.htm",
-        "registration": "Academic/registration.htm",
-        "fee": "Fees/student_fees.htm",
-        "notices": "Academic/notices.htm",
-        "placements": "TrainingPlacementSSO/NoticeList.jsp",
-        "profile": "StudentProfile/student_profile.htm",
-        "hostel": "Hostel/hostel_student.htm",
-        "library": "Library/library_student.htm",
-        "scholarship": "Scholarship/scholarship_student.htm",
+        "academic": "Acad/yourAcademicInfo.jsp",
+        "grades": "Academic/studentPerformenceUG.htm",
+        "attendance": "Academic/studentAttendanceReport.htm",
+        "assignments": "Academic/showStudentAssignmentMarks.htm",
+        "timetable": "Acad/student/student_timetable.jsp",
+        "slots": "Academic/classTTView.htm",
+        "breadth": "Academic/breadthListView.htm",
+        "registration": "Acad/studentRegCardMain.jsp",
+        "fee": "ERPAccounts/studentFees.htm",
+        "notices": "IIT_ERP3/showext.htm?link=noticeboard",
+        "placements": "TrainingPlacementSSO/Notice.jsp",
+        "cdc": "TrainingPlacementSSO/TPStudent.jsp",
+        "profile": "Acad/biodataUgView.jsp",
+        "library": "extApp/sso/vwLibService.htm",
+        "scholarship": "InstituteAccounts/scholStudentLedger.htm",
     }
 
     results = []

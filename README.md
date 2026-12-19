@@ -1,14 +1,19 @@
 # iitkgp-erp-mcp
 
-MCP server for IIT Kharagpur ERP. Query your grades, CGPA, attendance, timetable, placements, and more through any AI agent.
+MCP server for IIT Kharagpur ERP. Query your grades, CGPA, attendance, timetable, placements, registration, and notices through any AI agent.
 
-Works with: **Claude Code, Claude Desktop, Cursor, Cline, Continue, Zed, custom agents** — anything that speaks MCP.
+Works with: **Claude Code, Claude Desktop, Cursor, Cline, Continue, Zed, custom agents** — anything that speaks MCP (`mcp` v1 and v2).
 
 ## Install
 
 ```bash
 pip install iitkgp-erp-mcp
-playwright install chromium
+```
+
+Optional Playwright extra (only if you plan to extend JS-heavy page scraping):
+
+```bash
+pip install "iitkgp-erp-mcp[browser]"
 ```
 
 ## Setup
@@ -17,7 +22,7 @@ playwright install chromium
 iitkgp-erp-setup
 ```
 
-This stores your credentials securely in your OS keychain.
+This stores your roll number, password, and optional security question answers in your OS keychain (via `keyring`). OTPs are **never** stored.
 
 ## Usage
 
@@ -33,45 +38,46 @@ Add to your MCP client config (`.mcp.json`, `mcp_servers.json`, etc.):
 }
 ```
 
-Then ask your AI agent:
-- "What's my CGPA?"
-- "Show my grades for semester 4"
-- "Compare my performance in CS vs MA subjects"
-- "If I get A in all subjects this sem, what's my CGPA?"
-- "Which breadth electives should I take?"
-- "Any new placement notices for SDE roles?"
-- "Can I skip tomorrow's Signals class?"
-- "What's my schedule today?"
-- "Export my timetable to Google Calendar"
-- "Browse the fee payment page"
+### Live OTP Login Flow
 
-## Available Tools (25)
+Because MCP communicates over `stdio`, the server cannot block on `input()`. Login uses a two-step in-memory flow built on `iitkgp-erp-login`'s low-level API (`get_sessiontoken`, `get_secret_question`, `get_login_details`, `request_otp`, `signin`):
+
+1. Call `erp_login()` (optionally passing `security_answer` if not stored in your OS keychain) to request an OTP email. Pending login state is kept in memory for 5 minutes.
+2. Call `erp_login(otp="<code from email>")` to finish signing in. The OTP is removed from memory immediately after the sign-in call completes or fails, and is never written to disk, cache, `.env`, or keychain.
+
+> **Security note on LLM context:** Even though this server never stores OTPs, passing an OTP as an MCP tool argument means the MCP client and LLM see it in the conversation transcript. Keep that in mind on shared/logged sessions.
+
+## Available Tools (28)
+
+### Auth
+| Tool | Description |
+|------|-------------|
+| `erp_login` | Two-step live OTP login (request OTP, then submit OTP in memory) |
+| `erp_logout` | End session and wipe in-memory pending login state |
 
 ### Grades & GPA
 | Tool | Description |
 |------|-------------|
-| `erp_login` | Login to ERP (handles OTP) |
-| `erp_logout` | End session |
 | `get_grades` | Fetch grades (all or specific semester) |
 | `get_cgpa` | Current CGPA |
 | `get_sgpa` | SGPA for a semester |
-| `get_cgpa_trend` | Semester-wise CGPA/SGPA progression |
-| `compare_subjects` | Compare across subjects |
-| `what_if_cgpa` | Projected CGPA calculator |
-| `get_grade_distribution` | Grade breakdown (EX/A/B/C/D/P/F counts) |
+| `get_cgpa_trend_tool` | Semester-wise CGPA/SGPA progression |
+| `compare_subjects_tool` | Compare across subjects (code or partial name) |
+| `what_if_cgpa_tool` | Projected CGPA calculator |
+| `get_grade_distribution_tool` | Grade breakdown (EX/A/B/C/D/P/F counts) |
 
 ### Attendance
 | Tool | Description |
 |------|-------------|
 | `get_attendance` | All subjects with attendance % |
-| `get_attendance_alerts` | Subjects below 80% danger zone |
-| `can_i_skip` | How many classes you can safely miss |
+| `get_attendance_alerts` | Subjects below threshold (default 80%) |
+| `can_i_skip` | Classes you can safely skip or must attend for threshold |
 
 ### Elective Recommender
 | Tool | Description |
 |------|-------------|
-| `recommend_electives` | Suggests electives based on your grade patterns |
-| `get_strengths_weaknesses` | Your top 5 best/worst subjects |
+| `recommend_electives_tool` | Suggests electives based on your grade patterns |
+| `get_strengths_weaknesses` | Your top 5 strongest and weakest subjects |
 | `get_department_performance` | Average GPA by department |
 
 ### Timetable & Schedule
@@ -79,45 +85,55 @@ Then ask your AI agent:
 |------|-------------|
 | `get_timetable` | Full week or specific day schedule |
 | `get_today_classes` | Today's classes |
-| `where_is_prof` | Find a professor's location via timetable |
-| `export_timetable_ics` | Export to ICS format (Google Calendar, Apple Calendar) |
+| `where_is_prof` | Find a professor's classes via timetable |
+| `export_timetable_ics` | Export RFC 5545 ICS calendar file (`UID`, `DTSTAMP`, escaped fields) |
+
+### Registration
+| Tool | Description |
+|------|-------------|
+| `get_registered_subjects` | Currently registered subjects |
+| `get_credit_summary_tool` | Total credits and breakdown by type |
+| `check_slot_conflicts_tool` | Detect overlapping timetable slots |
 
 ### Placements & Notices
 | Tool | Description |
 |------|-------------|
 | `get_placement_notices` | CDC notices, filterable by keyword |
-| `get_notice_detail` | Full text of a specific notice |
-| `get_academic_notices` | Academic announcements |
+| `get_notice_detail` | Full text of a placement notice on `erp.iitkgp.ac.in` |
+| `get_academic_notices` | Academic announcements, filterable by keyword |
 
 ### Explorer
 | Tool | Description |
 |------|-------------|
-| `browse_erp_page` | Navigate any ERP page freely |
-| `search_erp_pages` | Find ERP pages by keyword |
+| `browse_erp_page` | Navigate pages restricted to `https://erp.iitkgp.ac.in` |
+| `search_erp_pages` | Find common ERP page paths by keyword |
 
 ### Utility
 | Tool | Description |
 |------|-------------|
-| `clear_cache` | Clear locally cached data |
+| `clear_cache` | Clear locally cached ERP responses |
 
 ## Security
 
-- Credentials stored in OS keychain (never plaintext)
-- Session is local to your machine
-- OTP entered live, never stored
-- Nothing sensitive is committed to git
+- Credentials (and optional security question answers) stored in OS keychain via `keyring` (or local `.env`, gitignored)
+- OTPs entered live, held only in memory for the `signin()` call, wiped in `finally`, and never written to disk, cache, `.env`, or keychain
+- `browse_erp_page` and `get_notice_detail` enforce an `https://erp.iitkgp.ac.in` origin allowlist so authenticated session cookies cannot leak to off-origin URLs
+- Cache keys are validated against `^[A-Za-z0-9_-]+$` to prevent path traversal
+- Every HTTP request uses a 20-second default timeout via a `requests.Session` subclass
 
-## How it works
+## Architecture
 
 ```
-Your AI Agent ←→ MCP Protocol (stdio) ←→ iitkgp-erp-mcp server
-                                              │
-                                              ├── iitkgp-erp-login (auth)
-                                              ├── requests + BeautifulSoup (scraping)
-                                              └── Playwright (JS-heavy pages)
-                                              │
-                                              ▼
-                                        erp.iitkgp.ac.in
+AI Agent ←→ MCP Protocol (stdio) ←→ iitkgp-erp-mcp server
+                                          │
+                                          ├── auth/login.py (2-step live OTP via iitkgp-erp-login)
+                                          ├── auth/credentials.py (OS keychain / .env)
+                                          ├── utils/urls.py (https://erp.iitkgp.ac.in allowlist)
+                                          ├── utils/cache.py (TTL JSON cache, key-validated)
+                                          └── scrapers/ (requests + BeautifulSoup)
+                                          │
+                                          ▼
+                                    erp.iitkgp.ac.in
 ```
 
 ## Grading Scale
@@ -132,25 +148,14 @@ Your AI Agent ←→ MCP Protocol (stdio) ←→ iitkgp-erp-mcp server
 | P | 5 |
 | F | 0 |
 
-## Roadmap
+## Development & Tests
 
-- [x] Grades & GPA tools
-- [x] Attendance tracking + alerts
-- [x] Elective recommender
-- [x] Placement notice integration
-- [x] Timetable extraction
-- [x] Calendar sync (ICS export)
-- [x] Prof finder
-- [x] Academic notices
-- [x] Freeform ERP browser
-- [ ] Batch grade distributions (historical data)
-- [ ] Registration status
-- [ ] Fee payment status
-- [ ] Hostel info
+```bash
+pip install -e ".[dev]"
+pytest
+```
 
-## Contributing
-
-PRs welcome! The scrapers in `src/scrapers/` may need selector updates if ERP changes its HTML structure.
+> **Note on live ERP HTML:** Login (two-step live OTP), `session_alive`, dynamic menu discovery (`getModules.htm` / `getMenus.htm`), and endpoint paths (`studentPerformenceUG.htm`, `studentAttendanceReport.htm`, `student_timetable.jsp`, `studentRegCardMain.jsp`, `breadthListView.htm`, `TrainingPlacementSSO/Notice.jsp`) have been verified against live `erp.iitkgp.ac.in`. Pages using AJAX/jqGrid tables (e.g. CDC `Notice.jsp`, `breadthListView.htm`) may need additional AJAX parsing for row contents, and inner HTML parsers are tested offline with fixtures.
 
 ## License
 

@@ -1,56 +1,103 @@
 import json
-from mcp.server.fastmcp import FastMCP
-from .auth.login import login, is_logged_in, logout
+
+try:
+    from mcp.server.mcpserver import MCPServer
+except ImportError:  # pragma: no cover - mcp 1.x compatibility
+    from mcp.server.fastmcp import FastMCP as MCPServer
+
+from .auth.login import is_logged_in, login, logout
+from .scrapers.attendance import (
+    attendance_alerts,
+    classes_can_skip,
+    classes_to_attend,
+    fetch_attendance,
+)
+from .scrapers.browser import browse_page, search_erp
+from .scrapers.electives import (
+    analyze_strengths,
+    fetch_available_electives,
+    find_strong_weak_subjects,
+    recommend_electives,
+)
 from .scrapers.grades import (
-    fetch_grades,
     calculate_cgpa,
     calculate_sgpa,
-    get_cgpa_trend,
     compare_subjects,
-    what_if_cgpa,
+    fetch_grades,
+    get_cgpa_trend,
     grade_distribution,
+    what_if_cgpa,
 )
-from .scrapers.attendance import (
-    fetch_attendance,
-    attendance_alerts,
-    classes_to_attend,
-    classes_can_skip,
-)
-from .scrapers.electives import (
-    fetch_available_electives,
-    recommend_electives,
-    find_strong_weak_subjects,
-    analyze_strengths,
-)
+from .scrapers.notices import fetch_academic_notices, search_notices
 from .scrapers.placements import (
-    fetch_placement_notices,
     fetch_notice_detail,
+    fetch_placement_notices,
     filter_notices,
+)
+from .scrapers.registration import (
+    check_slot_conflicts,
+    fetch_registered_subjects,
+    get_credit_summary,
 )
 from .scrapers.timetable import (
     fetch_timetable,
-    get_today_schedule,
-    get_day_schedule,
     find_prof_classes,
     generate_ics,
-)
-from .scrapers.browser import browse_page, search_erp
-from .scrapers.notices import fetch_academic_notices, search_notices
-from .scrapers.registration import (
-    fetch_registered_subjects,
-    get_credit_summary,
-    check_slot_conflicts,
+    get_day_schedule,
+    get_today_schedule,
 )
 from .utils import cache
 
-mcp = FastMCP("iitkgp-erp", "MCP server for IIT Kharagpur ERP")
+mcp = MCPServer(
+    name="iitkgp-erp",
+    instructions="MCP server for IIT Kharagpur ERP",
+)
+
+
+def _get_cached(key: str, fetcher, ttl: int = 300):
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    value = fetcher()
+    cache.set(key, value, ttl=ttl)
+    return value
+
+
+def _get_grades_cached() -> list[dict]:
+    return _get_cached("grades", fetch_grades, ttl=600)
+
+
+def _get_attendance_cached() -> list[dict]:
+    return _get_cached("attendance", fetch_attendance, ttl=600)
+
+
+def _get_timetable_cached() -> list[dict]:
+    return _get_cached("timetable", fetch_timetable, ttl=3600)
+
+
+def _get_registered_cached() -> list[dict]:
+    return _get_cached("registered_subjects", fetch_registered_subjects, ttl=600)
 
 
 @mcp.tool()
-def erp_login(otp: str = "") -> str:
-    """Login to IIT KGP ERP. If OTP is required, pass it as a parameter."""
+def erp_login(otp: str = "", security_answer: str = "") -> str:
+    """Two-step live OTP login to IIT KGP ERP.
+
+    Step 1: Call with no otp to request an OTP email (pass security_answer if not saved in keychain).
+    Step 2: Call with otp='<code from email>' to complete login.
+    The OTP is held only in memory for the signin request and is never written to disk or keychain.
+    """
     try:
-        login(otp_input=otp if otp else None)
+        status, _ = login(
+            otp_input=otp or None,
+            security_answer=security_answer or None,
+        )
+        if status == "otp_requested":
+            return (
+                "OTP sent to your registered email. "
+                "Call erp_login(otp='...') to finish logging in. "
+                "The OTP is used in memory only and is never stored."
+            )
         return "Successfully logged in to ERP."
     except Exception as e:
         return f"Login failed: {e}"
@@ -58,7 +105,7 @@ def erp_login(otp: str = "") -> str:
 
 @mcp.tool()
 def erp_logout() -> str:
-    """Logout from ERP and clear the session."""
+    """Logout from ERP and clear the in-memory session and any pending OTP state."""
     logout()
     return "Logged out."
 
@@ -69,7 +116,9 @@ def get_grades(semester: str = "") -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        grades = fetch_grades(semester if semester else None)
+        grades = _get_grades_cached()
+        if semester:
+            grades = [g for g in grades if g.get("semester") == semester]
         if not grades:
             return "No grades found."
         return json.dumps(grades, indent=2)
@@ -83,7 +132,7 @@ def get_cgpa() -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        grades = fetch_grades()
+        grades = _get_grades_cached()
         cgpa = calculate_cgpa(grades)
         return f"Your CGPA: {cgpa}"
     except Exception as e:
@@ -96,7 +145,7 @@ def get_sgpa(semester: str) -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        grades = fetch_grades()
+        grades = _get_grades_cached()
         sgpa = calculate_sgpa(grades, semester)
         return f"SGPA for {semester}: {sgpa}"
     except Exception as e:
@@ -109,7 +158,7 @@ def get_cgpa_trend_tool() -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        grades = fetch_grades()
+        grades = _get_grades_cached()
         trend = get_cgpa_trend(grades)
         return json.dumps(trend, indent=2)
     except Exception as e:
@@ -118,13 +167,13 @@ def get_cgpa_trend_tool() -> str:
 
 @mcp.tool()
 def compare_subjects_tool(subjects: str) -> str:
-    """Compare performance across subjects. Pass comma-separated codes or names.
+    """Compare performance across subjects. Pass comma-separated codes or partial names.
     Example: 'CS10001,MA10001' or 'Programming,Mathematics'"""
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        subject_list = [s.strip() for s in subjects.split(",")]
-        grades = fetch_grades()
+        subject_list = [s.strip() for s in subjects.split(",") if s.strip()]
+        grades = _get_grades_cached()
         results = compare_subjects(grades, subject_list)
         if not results:
             return "No matching subjects found."
@@ -141,12 +190,12 @@ def what_if_cgpa_tool(projected_grades: str) -> str:
         return "Not logged in. Use erp_login first."
     try:
         projected = json.loads(projected_grades)
-        grades = fetch_grades()
+        grades = _get_grades_cached()
         new_cgpa = what_if_cgpa(grades, projected)
         current = calculate_cgpa(grades)
         return f"Current CGPA: {current}\nProjected CGPA: {new_cgpa}"
     except json.JSONDecodeError:
-        return "Invalid JSON. Use format: [{\"credits\": 4, \"grade\": \"A\"}]"
+        return 'Invalid JSON. Use format: [{"credits": 4, "grade": "A"}]'
     except Exception as e:
         return f"Error: {e}"
 
@@ -157,7 +206,7 @@ def get_grade_distribution_tool() -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        grades = fetch_grades()
+        grades = _get_grades_cached()
         dist = grade_distribution(grades)
         return json.dumps(dist, indent=2)
     except Exception as e:
@@ -170,12 +219,7 @@ def get_attendance() -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        cached = cache.get("attendance")
-        if cached:
-            records = cached
-        else:
-            records = fetch_attendance()
-            cache.set("attendance", records, ttl=600)
+        records = _get_attendance_cached()
         if not records:
             return "No attendance data found."
         return json.dumps(records, indent=2)
@@ -189,7 +233,7 @@ def get_attendance_alerts(threshold: float = 80.0) -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        records = fetch_attendance()
+        records = _get_attendance_cached()
         alerts = attendance_alerts(records, threshold)
         if not alerts:
             return f"All subjects above {threshold}% attendance. You're safe!"
@@ -199,34 +243,33 @@ def get_attendance_alerts(threshold: float = 80.0) -> str:
 
 
 @mcp.tool()
-def can_i_skip(subject_code: str) -> str:
-    """Check how many classes you can skip for a subject and still stay above 80%."""
+def can_i_skip(subject_code: str, threshold: float = 80.0) -> str:
+    """Check how many classes you can skip (or must attend) relative to threshold (default 80%)."""
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        records = fetch_attendance()
-        match = [r for r in records if r["code"] == subject_code]
+        records = _get_attendance_cached()
+        match = [r for r in records if r["code"].lower() == subject_code.lower()]
         if not match:
             match = [r for r in records if subject_code.lower() in r["name"].lower()]
         if not match:
             return f"Subject '{subject_code}' not found. Use exact code or partial name."
 
         record = match[0]
-        skippable = classes_can_skip(record)
-        need = classes_to_attend(record)
+        skippable = classes_can_skip(record, threshold=threshold)
+        need = classes_to_attend(record, threshold=threshold)
 
-        if record["percentage"] >= 80:
+        if record["percentage"] >= threshold:
             return (
                 f"{record['name']} ({record['code']})\n"
                 f"Attendance: {record['percentage']}% ({record['present']}/{record['total_classes']})\n"
-                f"You can skip {skippable} more classes and stay above 80%."
+                f"You can skip {skippable} more classes and stay above {threshold}%."
             )
-        else:
-            return (
-                f"{record['name']} ({record['code']})\n"
-                f"Attendance: {record['percentage']}% ({record['present']}/{record['total_classes']})\n"
-                f"WARNING: Below 80%! You need to attend {need} more classes to recover."
-            )
+        return (
+            f"{record['name']} ({record['code']})\n"
+            f"Attendance: {record['percentage']}% ({record['present']}/{record['total_classes']})\n"
+            f"WARNING: Below {threshold}%! You need to attend {need} more classes to recover."
+        )
     except Exception as e:
         return f"Error: {e}"
 
@@ -238,7 +281,7 @@ def recommend_electives_tool(elective_type: str = "breadth") -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        grades = fetch_grades()
+        grades = _get_grades_cached()
         try:
             available = fetch_available_electives(elective_type)
         except Exception:
@@ -258,7 +301,7 @@ def get_strengths_weaknesses() -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        grades = fetch_grades()
+        grades = _get_grades_cached()
         result = find_strong_weak_subjects(grades)
         return json.dumps(result, indent=2)
     except Exception as e:
@@ -271,11 +314,13 @@ def get_department_performance() -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        grades = fetch_grades()
+        grades = _get_grades_cached()
         strengths = analyze_strengths(grades)
         summary = {
             dept: {"avg_gpa": data["avg_gpa"], "subjects_taken": len(data["subjects"])}
-            for dept, data in sorted(strengths.items(), key=lambda x: x[1]["avg_gpa"], reverse=True)
+            for dept, data in sorted(
+                strengths.items(), key=lambda x: x[1]["avg_gpa"], reverse=True
+            )
         }
         return json.dumps(summary, indent=2)
     except Exception as e:
@@ -289,13 +334,7 @@ def get_placement_notices(keyword: str = "") -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        cached = cache.get("placement_notices")
-        if cached:
-            notices = cached
-        else:
-            notices = fetch_placement_notices()
-            cache.set("placement_notices", notices, ttl=300)
-
+        notices = _get_cached("placement_notices", fetch_placement_notices, ttl=300)
         if not notices:
             return "No placement notices found."
 
@@ -311,7 +350,7 @@ def get_placement_notices(keyword: str = "") -> str:
 
 @mcp.tool()
 def get_notice_detail(notice_url: str) -> str:
-    """Get full details of a specific placement notice. Pass the URL from get_placement_notices."""
+    """Get full details of a specific placement notice on erp.iitkgp.ac.in."""
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
@@ -329,13 +368,7 @@ def get_timetable(day: str = "") -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        cached = cache.get("timetable")
-        if cached:
-            tt = cached
-        else:
-            tt = fetch_timetable()
-            cache.set("timetable", tt, ttl=3600)
-
+        tt = _get_timetable_cached()
         if not tt:
             return "No timetable data found."
 
@@ -355,13 +388,7 @@ def get_today_classes() -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        cached = cache.get("timetable")
-        if cached:
-            tt = cached
-        else:
-            tt = fetch_timetable()
-            cache.set("timetable", tt, ttl=3600)
-
+        tt = _get_timetable_cached()
         today = get_today_schedule(tt)
         if not today:
             return "No classes today!"
@@ -377,13 +404,7 @@ def where_is_prof(prof_name: str) -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        cached = cache.get("timetable")
-        if cached:
-            tt = cached
-        else:
-            tt = fetch_timetable()
-            cache.set("timetable", tt, ttl=3600)
-
+        tt = _get_timetable_cached()
         classes = find_prof_classes(tt, prof_name)
         if not classes:
             return f"No classes found for '{prof_name}' in your timetable."
@@ -399,19 +420,18 @@ def export_timetable_ics(semester_start: str = "") -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        tt = fetch_timetable()
+        tt = _get_timetable_cached()
         if not tt:
             return "No timetable data found."
-        ics = generate_ics(tt, semester_start)
-        return ics
+        return generate_ics(tt, semester_start)
     except Exception as e:
         return f"Error: {e}"
 
 
 @mcp.tool()
 def browse_erp_page(path: str) -> str:
-    """Browse any ERP page. Pass a path like 'Academic/notices.htm' or full URL.
-    Returns page title, text content, tables, and links found."""
+    """Browse any page on erp.iitkgp.ac.in. Pass a relative path like 'Academic/notices.htm'
+    or an https://erp.iitkgp.ac.in URL. Off-origin URLs are blocked."""
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
@@ -437,13 +457,7 @@ def get_academic_notices(keyword: str = "") -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        cached = cache.get("academic_notices")
-        if cached:
-            notices = cached
-        else:
-            notices = fetch_academic_notices()
-            cache.set("academic_notices", notices, ttl=300)
-
+        notices = _get_cached("academic_notices", fetch_academic_notices, ttl=300)
         if not notices:
             return "No academic notices found."
 
@@ -463,7 +477,7 @@ def get_registered_subjects() -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        subjects = fetch_registered_subjects()
+        subjects = _get_registered_cached()
         if not subjects:
             return "No registered subjects found."
         return json.dumps(subjects, indent=2)
@@ -477,7 +491,7 @@ def get_credit_summary_tool() -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        subjects = fetch_registered_subjects()
+        subjects = _get_registered_cached()
         summary = get_credit_summary(subjects)
         return json.dumps(summary, indent=2)
     except Exception as e:
@@ -490,7 +504,7 @@ def check_slot_conflicts_tool() -> str:
     if not is_logged_in():
         return "Not logged in. Use erp_login first."
     try:
-        subjects = fetch_registered_subjects()
+        subjects = _get_registered_cached()
         conflicts = check_slot_conflicts(subjects)
         if not conflicts:
             return "No slot conflicts found. Your schedule is clean!"
